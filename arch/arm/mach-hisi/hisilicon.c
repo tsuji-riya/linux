@@ -9,6 +9,8 @@
 */
 
 #include <linux/clocksource.h>
+#include <linux/delay.h>
+#include <linux/io.h>
 #include <linux/irqchip.h>
 
 #include <asm/mach/arch.h>
@@ -56,6 +58,28 @@ static const char *const hi3798cv200_compat[] __initconst = {
 	NULL,
 };
 
+/*
+ * DEBUG CP5 (5 blinks): setup_arch()/DT machine match/init_early
+ * reached. Blinks 4 times then returns so normal boot continues.
+ * TEMPORARY: remove once the real hang point is found.
+ */
+static void __init hi3798cv200_init_early(void)
+{
+	void __iomem *gpio12 = ioremap(0xf8b2c000, 0x1000);
+	u32 v;
+	int i;
+
+	if (!gpio12)
+		return;
+	for (i = 0; i < 5; i++) {
+		v = readl(gpio12 + 0x3fc);
+		writel(v ^ 0x0c, gpio12 + 0x3fc);
+		mdelay(300);
+	}
+	iounmap(gpio12);
+}
+
 DT_MACHINE_START(HI3798CV200, "Hisilicon Hi3798CV200 (Flattened Device Tree)")
 	.dt_compat	= hi3798cv200_compat,
+	.init_early	= hi3798cv200_init_early,
 MACHINE_END

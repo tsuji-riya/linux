@@ -76,6 +76,21 @@ ENDPROC(__vet_atags)
 	__INIT
 __mmap_switched:
 
+	@ DEBUG CP4 (halts forever, blinking): MMU now ON, reached
+	@ __mmap_switched. Relies on the identity-mapped GPIO section
+	@ added at the end of __create_page_tables. Deliberately never
+	@ returns -- if the LED blinks, MMU enable + jump into
+	@ __mmap_switched succeeded; if not, it's still stuck at/before
+	@ __enable_mmu.
+93:	ldr	r3, =0xf8b2c3fc
+	ldr	r5, [r3]
+	eor	r5, r5, #0x0c
+	str	r5, [r3]
+	ldr	r6, =0x60000
+91:	subs	r6, r6, #1
+	bne	91b
+	b	93b
+
 	mov	r7, r1
 	mov	r8, r2
 	mov	r10, r0

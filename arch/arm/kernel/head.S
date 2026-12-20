@@ -69,6 +69,31 @@ kernel_sec_end:
 	sub	\rd, \rd, #PG_DIR_SIZE
 	.endm
 
+	/*
+	 * DEBUG: blink the TT01 status LED \n times (BIOS-beep-code style),
+	 * then pause, then fall through to real boot code. \areg/\dreg/\creg
+	 * must be registers that are genuinely dead at the insertion point
+	 * (checked per-site against this file's own ABI comments). Relies
+	 * on a 1MB identity-mapped section at 0xf8b00000 added below in
+	 * __create_page_tables, so the SAME physical constant works whether
+	 * the MMU is on or off. TEMPORARY, remove once the real hang point
+	 * is found.
+	 */
+	.macro	led_cp, n, areg, dreg, creg
+	.rept	\n
+	ldr	\areg, =0xf8b2c3fc
+	ldr	\dreg, [\areg]
+	eor	\dreg, \dreg, #0x0c
+	str	\dreg, [\areg]
+	ldr	\creg, =0x60000
+95:	subs	\creg, \creg, #1
+	bne	95b
+	.endr
+	ldr	\creg, =0x200000
+96:	subs	\creg, \creg, #1
+	bne	96b
+	.endm
+
 /*
  * Kernel startup entry point.
  * ---------------------------
@@ -169,7 +194,8 @@ ENTRY(stext)
 	ldr	r12, [r10, #PROCINFO_INITFUNC]
 	add	r12, r12, r10
 	ret	r12
-1:	b	__enable_mmu
+1:
+	b	__enable_mmu
 ENDPROC(stext)
 	.ltorg
 
@@ -373,6 +399,22 @@ __create_page_tables:
 #ifdef CONFIG_ARM_LPAE
 	sub	r4, r4, #0x1000		@ point to the PGD table
 #endif
+
+	/*
+	 * DEBUG: identity-map the 1MB section containing the TT01 status
+	 * LED's GPIO bank (0xf8b2c000) as Strongly-ordered device memory,
+	 * so the LED debug checkpoints can use the same physical constant
+	 * whether the MMU is on or off. Placed last, after all other
+	 * mapping work, so it cannot disturb it. TEMPORARY, remove with
+	 * the checkpoints themselves.
+	 */
+	ldr	r5, =0xf8b00000
+	mov	r3, r5
+	orr	r3, r3, #0x2			@ PMD_TYPE_SECT
+	orr	r3, r3, #0xc00			@ AP_WRITE | AP_READ
+	mov	r5, r5, lsr #SECTION_SHIFT
+	str	r3, [r4, r5, lsl #PMD_ENTRY_ORDER]
+
 	ret	lr
 ENDPROC(__create_page_tables)
 	.ltorg

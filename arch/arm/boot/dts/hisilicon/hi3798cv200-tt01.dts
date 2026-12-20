@@ -66,9 +66,7 @@
 	status = "okay";
 };
 
-&xhci1 {
-	status = "okay";
-};
+/* No xhci (USB3) node upstream yet; USB stick must use the EHCI/OHCI port. */
 
 /* eth0 on the stock kernel is f9841000 (RGMII, PHY address 7). */
 &gmac1 {
