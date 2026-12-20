@@ -7,6 +7,8 @@ dtb-$(CONFIG_ARCH_HIP04) += \
 	hip04-d01.dtb
 dtb-$(CONFIG_ARCH_HISI) += \
 	hi3519-demb.dtb
+dtb-$(CONFIG_ARCH_HI3798CV200) += \
+	hi3798cv200-tt01.dtb
 dtb-$(CONFIG_ARCH_HIX5HD2) += \
 	hisi-x5hd2-dkb.dtb
 dtb-$(CONFIG_ARCH_SD5203) += \

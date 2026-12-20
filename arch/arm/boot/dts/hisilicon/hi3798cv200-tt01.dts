@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * HUAWEI MediaQ M380-60 / NTT Docomo TT01 (Hi3798CV200, 3 GiB, 15 GiB eMMC)
+ *
+ * Stock firmware runs the Cortex-A53 cores in AArch32 behind a 32-bit
+ * loader and PSCI-over-SMC firmware, so this board is booted as an arm32
+ * kernel (soft-kexec'd from the running Android kernel) and reuses the
+ * arm64 Hi3798CV200 SoC dtsi. Values taken from the live device tree of
+ * the stock Android kernel.
+ *
+ * The internal eMMC (&emmc), SD (&sd0) and NAND are deliberately left
+ * disabled so the original flash is never touched.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <arm64/hisilicon/hi3798cv200.dtsi>
+
+/ {
+	model = "HUAWEI MediaQ M380-60 (Docomo TT01)";
+	compatible = "huawei,m380-60", "hisilicon,hi3798cv200";
+
+	aliases {
+		serial0 = &uart0;
+		ethernet0 = &gmac1;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+		bootargs = "console=ttyAMA0,115200 earlycon ip=dhcp";
+	};
+
+	/* Stock cmdline: mem=2985M; the rest of the 3 GiB is secure/TEE RAM. */
+	memory@0 {
+		device_type = "memory";
+		reg = <0x0 0x0 0x0 0xba900000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* mmz=ddr,0,0x7c000000,48M: media buffers owned by the video HW */
+		mmz@7c000000 {
+			reg = <0x0 0x7c000000 0x0 0x3000000>;
+			no-map;
+		};
+	};
+
+	timer {
+		clock-frequency = <24000000>;
+	};
+};
+
+&uart0 {
+	status = "okay";
+};
+
+&ehci {
+	status = "okay";
+};
+
+&ohci {
+	status = "okay";
+};
+
+&xhci1 {
+	status = "okay";
+};
+
+/* eth0 on the stock kernel is f9841000 (RGMII, PHY address 7). */
+&gmac1 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	phy-handle = <&eth_phy1>;
+	phy-mode = "rgmii";
+	hisilicon,phy-reset-delays-us = <10000 10000 30000>;
+
+	eth_phy1: phy@7 {
+		reg = <7>;
+	};
+};

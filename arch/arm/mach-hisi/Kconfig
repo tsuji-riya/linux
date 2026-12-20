@@ -55,6 +55,18 @@ config ARCH_HIX5HD2
 	help
 	  Support for Hisilicon HIX5HD2 SoC family
 
+config ARCH_HI3798CV200
+	bool "Hisilicon Hi3798CV200 STB (Cortex-A53 in AArch32)"
+	depends on ARCH_MULTI_V7
+	select ARM_PSCI
+	select HAVE_ARM_ARCH_TIMER
+	select HAVE_ARM_SCU if SMP
+	select PINCTRL
+	select PINCTRL_SINGLE
+	help
+	  Support for the Hisilicon Hi3798CV200 set-top-box SoC when it is
+	  booted in 32-bit mode, as on the stock Android TV boxes.
+
 config ARCH_SD5203
 	bool "Hisilicon SD5203 family"
 	depends on ARCH_MULTI_V5

@@ -50,3 +50,12 @@ DT_MACHINE_START(HI3620, "Hisilicon Hi3620 (Flattened Device Tree)")
 	.map_io		= hi3620_map_io,
 	.dt_compat	= hi3xxx_compat,
 MACHINE_END
+
+static const char *const hi3798cv200_compat[] __initconst = {
+	"hisilicon,hi3798cv200",
+	NULL,
+};
+
+DT_MACHINE_START(HI3798CV200, "Hisilicon Hi3798CV200 (Flattened Device Tree)")
+	.dt_compat	= hi3798cv200_compat,
+MACHINE_END
