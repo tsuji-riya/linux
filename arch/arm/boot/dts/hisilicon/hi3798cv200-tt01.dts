@@ -28,7 +28,7 @@
 
 	chosen {
 		stdout-path = "serial0:115200n8";
-		bootargs = "console=ttyAMA0,115200 earlycon ip=dhcp";
+		bootargs = "console=ttyAMA0,115200 earlycon ip=dhcp clk_ignore_unused";
 	};
 
 	/* Stock cmdline: mem=2985M; the rest of the 3 GiB is secure/TEE RAM. */
@@ -52,6 +52,13 @@
 	timer {
 		clock-frequency = <24000000>;
 	};
+
+	/*
+	 * The stock secure monitor hangs on PSCI SMCs (stock kernel has
+	 * CONFIG_ARM_PSCI unset; psci_dt_init() never returned on TT01).
+	 * Without it only CPU0 is brought up.
+	 */
+	/delete-node/ psci;
 };
 
 &uart0 {
@@ -66,7 +73,33 @@
 	status = "okay";
 };
 
-/* No xhci (USB3) node upstream yet; USB stick must use the EHCI/OHCI port. */
+/*
+ * The stock kernel also drives two xHCI controllers that the upstream
+ * dtsi does not describe (addresses/IRQs from the stock live DT and
+ * /proc/interrupts). Their clocks/PHYs are left as Android set them up
+ * (bootargs clk_ignore_unused), which is enough after a soft-kexec.
+ */
+&soc {
+	/*
+	 * The dtsi limits DMA to the first 1 GiB, but on TT01 RAM used by this
+	 * kernel starts at 0x28000000 and the stock DT has no limit (xHCI/gmac
+	 * DMA all of RAM there). Without bounce buffers the limit made USB
+	 * storage I/O hang once buffers landed above 1 GiB.
+	 */
+	/delete-property/ dma-ranges;
+
+	xhci0: usb@98a0000 {
+		compatible = "generic-xhci";
+		reg = <0x98a0000 0x10000>;
+		interrupts = <GIC_SPI 69 IRQ_TYPE_LEVEL_HIGH>;
+	};
+
+	xhci1: usb@98b0000 {
+		compatible = "generic-xhci";
+		reg = <0x98b0000 0x10000>;
+		interrupts = <GIC_SPI 85 IRQ_TYPE_LEVEL_HIGH>;
+	};
+};
 
 /* eth0 on the stock kernel is f9841000 (RGMII, PHY address 7). */
 &gmac1 {
@@ -75,6 +108,8 @@
 	#size-cells = <0>;
 	phy-handle = <&eth_phy1>;
 	phy-mode = "rgmii";
+	/* Same MAC as stock Android eth0, so DHCP hands out the same address. */
+	local-mac-address = [10 44 00 dd b8 60];
 	hisilicon,phy-reset-delays-us = <10000 10000 30000>;
 
 	eth_phy1: phy@7 {
