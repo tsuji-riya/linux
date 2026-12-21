@@ -182,6 +182,78 @@ static const struct smp_operations hip01_smp_ops __initconst = {
 	.smp_boot_secondary     = hip01_boot_secondary,
 };
 
+/*
+ * Hi3798CV200 (Cortex-A53 cluster run in AArch32, as on the TT01 STB).
+ * Sequence taken from the stock vendor kernel (slave_cores_power_up() and
+ * set_scu_boot_addr()): no PSCI, the boot ROM jumps to the address in a
+ * system-controller register once the core leaves reset.
+ */
+#define HI3798CV200_BOOT_ADDR_REG	0xf8000084	/* sysctrl */
+#define HI3798CV200_CRG_BASE		0xf8a22000
+#define HI3798CV200_CRG_CPU_CLK		0x48
+#define HI3798CV200_CRG_CPU_RST		0x50
+#define HI3798CV200_CPU_SRST(cpu)	BIT((cpu) + 8)
+#define HI3798CV200_CPU_DBG_SRST(cpu)	BIT((cpu) + 12)
+
+static int hi3798cv200_boot_secondary(unsigned int cpu, struct task_struct *idle)
+{
+	void __iomem *boot, *crg;
+	u32 clk, rst;
+
+	boot = ioremap(HI3798CV200_BOOT_ADDR_REG, 4);
+	crg = ioremap(HI3798CV200_CRG_BASE, SZ_4K);
+	if (!boot || !crg) {
+		if (boot)
+			iounmap(boot);
+		if (crg)
+			iounmap(crg);
+		return -ENOMEM;
+	}
+
+	/*
+	 * Hold the core in reset first: after a soft-kexec from the stock
+	 * kernel it is parked in a WFI loop in memory we have overwritten.
+	 */
+	rst = readl_relaxed(crg + HI3798CV200_CRG_CPU_RST);
+	rst |= HI3798CV200_CPU_SRST(cpu) | HI3798CV200_CPU_DBG_SRST(cpu);
+	writel(rst, crg + HI3798CV200_CRG_CPU_RST);
+	udelay(10);
+
+	writel(__pa_symbol(secondary_startup_arm), boot);
+
+	clk = readl_relaxed(crg + HI3798CV200_CRG_CPU_CLK);
+	writel(0x206, crg + HI3798CV200_CRG_CPU_CLK);
+	writel(0x606, crg + HI3798CV200_CRG_CPU_CLK);
+	rst = readl_relaxed(crg + HI3798CV200_CRG_CPU_RST);
+	writel(rst & ~HI3798CV200_CPU_DBG_SRST(cpu), crg + HI3798CV200_CRG_CPU_RST);
+	rst = readl_relaxed(crg + HI3798CV200_CRG_CPU_RST);
+	writel(rst & ~HI3798CV200_CPU_SRST(cpu), crg + HI3798CV200_CRG_CPU_RST);
+	writel(clk & ~0x400, crg + HI3798CV200_CRG_CPU_CLK);
+	writel(clk, crg + HI3798CV200_CRG_CPU_CLK);
+
+	iounmap(crg);
+	iounmap(boot);
+	arch_send_wakeup_ipi_mask(cpumask_of(cpu));
+	return 0;
+}
+
+#ifdef CONFIG_HOTPLUG_CPU
+/* Park the core; boot_secondary() puts it back through reset. */
+static void hi3798cv200_cpu_die(unsigned int cpu)
+{
+	for (;;)
+		cpu_do_idle();
+}
+#endif
+
+static const struct smp_operations hi3798cv200_smp_ops __initconst = {
+	.smp_boot_secondary	= hi3798cv200_boot_secondary,
+#ifdef CONFIG_HOTPLUG_CPU
+	.cpu_die		= hi3798cv200_cpu_die,
+#endif
+};
+
 CPU_METHOD_OF_DECLARE(hi3xxx_smp, "hisilicon,hi3620-smp", &hi3xxx_smp_ops);
+CPU_METHOD_OF_DECLARE(hi3798cv200_smp, "hisilicon,hi3798cv200-smp", &hi3798cv200_smp_ops);
 CPU_METHOD_OF_DECLARE(hix5hd2_smp, "hisilicon,hix5hd2-smp", &hix5hd2_smp_ops);
 CPU_METHOD_OF_DECLARE(hip01_smp, "hisilicon,hip01-smp", &hip01_smp_ops);

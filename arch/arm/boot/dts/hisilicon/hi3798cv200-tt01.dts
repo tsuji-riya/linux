@@ -56,10 +56,23 @@
 	/*
 	 * The stock secure monitor hangs on PSCI SMCs (stock kernel has
 	 * CONFIG_ARM_PSCI unset; psci_dt_init() never returned on TT01).
-	 * Without it only CPU0 is brought up.
+	 * Secondary CPUs are started through the system controller instead,
+	 * as the stock kernel does (arch/arm/mach-hisi/platsmp.c).
 	 */
 	/delete-node/ psci;
 };
+
+/*
+ * Secondaries come straight from the boot ROM with CNTVOFF unset (CNTFRQ
+ * reads 0), so their virtual counter disagrees with CPU0's: use the
+ * physical counter.
+ */
+&{/timer} { arm,cpu-registers-not-fw-configured; };
+
+&{/cpus/cpu@0} { enable-method = "hisilicon,hi3798cv200-smp"; };
+&{/cpus/cpu@1} { enable-method = "hisilicon,hi3798cv200-smp"; };
+&{/cpus/cpu@2} { enable-method = "hisilicon,hi3798cv200-smp"; };
+&{/cpus/cpu@3} { enable-method = "hisilicon,hi3798cv200-smp"; };
 
 &uart0 {
 	status = "okay";
