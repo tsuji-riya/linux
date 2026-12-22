@@ -58,6 +58,7 @@
 #define HISTB_USB3_UTMI_CLK1		48
 #define HISTB_USB3_PIPE_CLK1		49
 #define HISTB_USB3_SUSPEND_CLK1		50
+#define HISTB_GPU_CLK			51
 
 /* clocks provided by mcu CRG */
 #define HISTB_MCE_CLK			1

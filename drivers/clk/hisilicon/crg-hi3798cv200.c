@@ -6,7 +6,9 @@
  */
 
 #include <dt-bindings/clock/histb-clock.h>
+#include <linux/bitfield.h>
 #include <linux/clk-provider.h>
+#include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -193,6 +195,136 @@ static const struct hisi_gate_clock hi3798cv200_gate_clks[] = {
 		CLK_SET_RATE_PARENT, 0xb0, 18, 0 },
 };
 
+/*
+ * GPU clock: gate at 0xd4 bit 0. The source select at 0x124 only takes effect
+ * after bits 9 and 10 are raised one after the other; 0x154 reports the source
+ * in use.
+ */
+#define HI3798CV200_GPU_GATE		0xd4
+#define HI3798CV200_GPU_SEL		0x124
+#define HI3798CV200_GPU_SEL_MASK	GENMASK(2, 0)
+#define HI3798CV200_GPU_SEL_REQ		BIT(9)
+#define HI3798CV200_GPU_SEL_EN		BIT(10)
+#define HI3798CV200_GPU_STAT		0x154
+#define HI3798CV200_GPU_STAT_SEL	GENMASK(7, 5)
+
+struct hi3798cv200_gpu_clk {
+	struct clk_hw hw;
+	void __iomem *base;
+};
+
+#define to_gpu_clk(_hw) container_of(_hw, struct hi3798cv200_gpu_clk, hw)
+
+static const struct {
+	unsigned long rate;
+	u32 sel;
+} hi3798cv200_gpu_rates[] = {
+	{ 200000000, 7 }, { 300000000, 4 }, { 400000000, 1 },
+	{ 500000000, 6 }, { 600000000, 3 }, { 675000000, 5 },
+};
+
+static int hi3798cv200_gpu_clk_enable(struct clk_hw *hw)
+{
+	void __iomem *reg = to_gpu_clk(hw)->base + HI3798CV200_GPU_GATE;
+
+	writel(readl(reg) | BIT(0), reg);
+	return 0;
+}
+
+static void hi3798cv200_gpu_clk_disable(struct clk_hw *hw)
+{
+	void __iomem *reg = to_gpu_clk(hw)->base + HI3798CV200_GPU_GATE;
+
+	writel(readl(reg) & ~BIT(0), reg);
+}
+
+static int hi3798cv200_gpu_clk_is_enabled(struct clk_hw *hw)
+{
+	return readl(to_gpu_clk(hw)->base + HI3798CV200_GPU_GATE) & BIT(0);
+}
+
+static unsigned long hi3798cv200_gpu_clk_recalc_rate(struct clk_hw *hw,
+						     unsigned long parent_rate)
+{
+	u32 sel = readl(to_gpu_clk(hw)->base + HI3798CV200_GPU_SEL) &
+		  HI3798CV200_GPU_SEL_MASK;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(hi3798cv200_gpu_rates); i++)
+		if (hi3798cv200_gpu_rates[i].sel == sel)
+			return hi3798cv200_gpu_rates[i].rate;
+	return 0;
+}
+
+/* Highest rate not above the requested one, else the lowest. */
+static int hi3798cv200_gpu_clk_find(unsigned long rate)
+{
+	int i = ARRAY_SIZE(hi3798cv200_gpu_rates) - 1;
+
+	while (i > 0 && hi3798cv200_gpu_rates[i].rate > rate)
+		i--;
+	return i;
+}
+
+static int hi3798cv200_gpu_clk_determine_rate(struct clk_hw *hw,
+					      struct clk_rate_request *req)
+{
+	req->rate = hi3798cv200_gpu_rates[hi3798cv200_gpu_clk_find(req->rate)].rate;
+	return 0;
+}
+
+static int hi3798cv200_gpu_clk_set_rate(struct clk_hw *hw, unsigned long rate,
+					unsigned long parent_rate)
+{
+	void __iomem *base = to_gpu_clk(hw)->base;
+	u32 sel = hi3798cv200_gpu_rates[hi3798cv200_gpu_clk_find(rate)].sel;
+	u32 val = readl(base + HI3798CV200_GPU_SEL);
+
+	val &= ~(HI3798CV200_GPU_SEL_EN | HI3798CV200_GPU_SEL_MASK);
+	val |= sel | HI3798CV200_GPU_SEL_REQ;
+	writel(val, base + HI3798CV200_GPU_SEL);
+	writel(val | HI3798CV200_GPU_SEL_EN, base + HI3798CV200_GPU_SEL);
+
+	/* Like the vendor kernel, carry on if the status never follows. */
+	readl_poll_timeout_atomic(base + HI3798CV200_GPU_STAT, val,
+				  FIELD_GET(HI3798CV200_GPU_STAT_SEL, val) == sel,
+				  1, 100);
+	return 0;
+}
+
+static const struct clk_ops hi3798cv200_gpu_clk_ops = {
+	.enable = hi3798cv200_gpu_clk_enable,
+	.disable = hi3798cv200_gpu_clk_disable,
+	.is_enabled = hi3798cv200_gpu_clk_is_enabled,
+	.recalc_rate = hi3798cv200_gpu_clk_recalc_rate,
+	.determine_rate = hi3798cv200_gpu_clk_determine_rate,
+	.set_rate = hi3798cv200_gpu_clk_set_rate,
+};
+
+static int hi3798cv200_gpu_clk_register(struct platform_device *pdev,
+					struct hisi_clock_data *clk_data)
+{
+	static const struct clk_init_data init = {
+		.name = "clk_gpu",
+		.ops = &hi3798cv200_gpu_clk_ops,
+	};
+	struct hi3798cv200_gpu_clk *gpu;
+	int ret;
+
+	gpu = devm_kzalloc(&pdev->dev, sizeof(*gpu), GFP_KERNEL);
+	if (!gpu)
+		return -ENOMEM;
+
+	gpu->base = clk_data->base;
+	gpu->hw.init = &init;
+	ret = devm_clk_hw_register(&pdev->dev, &gpu->hw);
+	if (ret)
+		return ret;
+
+	clk_data->clk_data.clks[HISTB_GPU_CLK] = gpu->hw.clk;
+	return 0;
+}
+
 static struct hisi_clock_data *hi3798cv200_clk_register(
 				struct platform_device *pdev)
 {
@@ -208,6 +340,10 @@ static struct hisi_clock_data *hi3798cv200_clk_register(
 				hi3798cv200_phase_clks,
 				ARRAY_SIZE(hi3798cv200_phase_clks),
 				clk_data);
+	if (ret)
+		return ERR_PTR(ret);
+
+	ret = hi3798cv200_gpu_clk_register(pdev, clk_data);
 	if (ret)
 		return ERR_PTR(ret);
 
