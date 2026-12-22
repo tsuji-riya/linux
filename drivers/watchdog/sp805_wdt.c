@@ -140,7 +140,8 @@ wdt_restart(struct watchdog_device *wdd, unsigned long mode, void *cmd)
 
 	writel_relaxed(UNLOCK, wdt->base + WDTLOCK);
 	writel_relaxed(0, wdt->base + WDTCONTROL);
-	writel_relaxed(0, wdt->base + WDTLOAD);
+	/* on Hi3798CV200 a load of 0 counts through all 32 bits first */
+	writel_relaxed(LOAD_MIN, wdt->base + WDTLOAD);
 	writel_relaxed(INT_ENABLE | RESET_ENABLE, wdt->base + WDTCONTROL);
 
 	/* Flush posted writes. */
