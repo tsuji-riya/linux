@@ -51,9 +51,11 @@ static void dw_mci_hi3798cv200_set_ios(struct dw_mci *host, struct mmc_ios *ios)
 	mci_writel(host, DDR_REG, val);
 
 	if (ios->timing == MMC_TIMING_MMC_HS ||
-	    ios->timing == MMC_TIMING_LEGACY)
+	    ios->timing == MMC_TIMING_LEGACY) {
 		clk_set_phase(priv->drive_clk, 180);
-	else if (ios->timing == MMC_TIMING_MMC_HS200)
+		/* a previous kernel may have left the phase of a faster mode */
+		clk_set_phase(priv->sample_clk, 45);
+	} else if (ios->timing == MMC_TIMING_MMC_HS200)
 		clk_set_phase(priv->drive_clk, 135);
 }
 
