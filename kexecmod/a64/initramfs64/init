@@ -37,7 +37,6 @@ done
 for i in 1 2 3 4 5; do [ -b /dev/mmcblk0 ] && break; sleep 1; done
 echo "all drivers loaded"
 dmesg > /dmesg.txt
-exec sh   # DEBUG: stay in initramfs for the arm64 bring-up
 
 mkdir -p /mnt/usb
 FOUND=""
@@ -57,16 +56,11 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
 done
 if [ -n "$FOUND" ]; then
   echo "rootfs found on $FOUND, switch_root"
-  # DEBUG: keep a telnet shell + openrc log in the real rootfs too.
-  mkdir -p /mnt/usb/usr/local/bin
-  cp /bin/busybox /mnt/usb/usr/local/bin/bbx
-  if ! busybox grep -q bbx /mnt/usb/etc/inittab; then
-    { echo '::sysinit:/usr/local/bin/bbx telnetd -l /bin/sh'; cat /mnt/usb/etc/inittab; } > /inittab.new
-    cat /inittab.new > /mnt/usb/etc/inittab
-    echo 'rc_logger="YES"' >> /mnt/usb/etc/rc.conf
-  fi
   sync
-  # /dev/pts moves along with /dev; Alpine's devfs does not remount it here.
+  # stock Android mounts this disk too and makes its root media_rw 770
+  chown 0:0 /mnt/usb; chmod 755 /mnt/usb
+  # SP805: reset the SoC in ~6 min unless the rootfs gets far enough to stop it (tt01-boot-ok.service)
+  devmem 0xf8a2cc00 32 0x1acce551; devmem 0xf8a2c000 32 0xffffffff; devmem 0xf8a2c008 32 3
   mount --move /dev /mnt/usb/dev 2>/dev/null
   exec switch_root /mnt/usb /sbin/init
 fi

@@ -33,6 +33,7 @@
 #define PERI_CPU_MODE	0xf8a80030
 #define CRG_BASE	0xf8a22000
 #define WDT_BASE	0xf8a2c000
+#define GMAC1_BASE	0xf9841000
 #define LED_DATA	0xf8b2c3fc
 #define FINAL_BASE	0x00100000UL	/* must match the DT /memreserve/ and release words */
 #define DTB_DST		0x00180000UL
@@ -153,14 +154,29 @@ static void *map_fb(size_t size)
 	return va;
 }
 
+/*
+ * The stock higmac driver has no shutdown hook: left alone, the MAC keeps
+ * writing received frames and descriptors into RAM the next kernel reuses.
+ */
+static void stop_gmac(void __iomem *crg, void __iomem *gmac)
+{
+	writel(0, gmac + 0x44);		/* PORT_EN */
+	writel(0, gmac + 0x5cc);	/* DESC_WR_RD_ENA */
+	mdelay(2);			/* let a frame in flight finish */
+	/* hold core and interface of both MACs in reset; the next driver releases them */
+	writel(readl(crg + 0xcc) | 0xf00, crg + 0xcc);
+}
+
 static void park_cpu0(struct bw_params *p, void (*flush)(void *, size_t),
-		      void __iomem *vdp, void *fb_va)
+		      void __iomem *vdp, void *fb_va, void __iomem *crg,
+		      void __iomem *gmac)
 {
 	void (*flush_all)(void) = (void *)kallsyms_lookup_name("v7_flush_kern_cache_all");
 	void (*die)(unsigned int) = (void *)kallsyms_lookup_name("hi3798cv2x_cpu_die");
 
 	local_irq_disable();
 	local_fiq_disable();
+	stop_gmac(crg, gmac);
 	/* only now: hwcomposer and the VDP irq rewrite the layers every frame */
 	if (fb_va) {
 		memset(fb_va, 0, FB_STRIDE * FB_HEIGHT);
@@ -186,7 +202,7 @@ static int __init kexec64_init(void)
 	loff_t img_size, fdt_size;
 	struct bw_params *p;
 	phys_addr_t bw_pa, pa;
-	void __iomem *crg, *led, *vdp, *wdt;
+	void __iomem *crg, *gmac, *led, *vdp, *wdt;
 	void *fb_va = NULL;
 	struct pci_dev *pdev = NULL;
 	u32 orig[7], v[7], now[7], clk, rst;
@@ -248,10 +264,11 @@ static int __init kexec64_init(void)
 	}
 
 	crg = ioremap(CRG_BASE, SZ_4K);
+	gmac = ioremap(GMAC1_BASE, SZ_4K);
 	led = ioremap(LED_DATA & PAGE_MASK, SZ_4K);
 	if (fb)
 		fb_va = map_fb(FB_STRIDE * FB_HEIGHT);
-	if (!crg || !led || (fb && !fb_va))
+	if (!crg || !gmac || !led || (fb && !fb_va))
 		goto out;
 	p->led_stock = readl(led + (LED_DATA & ~PAGE_MASK));
 	flush(p, sizeof(*p));
@@ -317,7 +334,7 @@ static int __init kexec64_init(void)
 	writel(clk & ~0x400, crg + 0x48);
 	writel(clk, crg + 0x48);
 
-	park_cpu0(p, flush, vdp, fb_va);	/* does not return */
+	park_cpu0(p, flush, vdp, fb_va, crg, gmac);	/* does not return */
 out:
 	free_all();
 	vfree(img);
