@@ -5,6 +5,7 @@
 #
 
 snd-dummy-y := dummy.o
+snd-hi3798cv200-hdmi-y := hi3798cv200-hdmi-audio.o
 snd-aloop-y := aloop.o
 snd-mtpav-y := mtpav.o
 snd-mts64-y := mts64.o
@@ -16,6 +17,7 @@ snd-virmidi-y := virmidi.o
 
 # Toplevel Module Dependency
 obj-$(CONFIG_SND_DUMMY) += snd-dummy.o
+obj-$(CONFIG_SND_HI3798CV200_HDMI) += snd-hi3798cv200-hdmi.o
 obj-$(CONFIG_SND_ALOOP) += snd-aloop.o
 obj-$(CONFIG_SND_VIRMIDI) += snd-virmidi.o
 obj-$(CONFIG_SND_PCMTEST) += snd-pcmtest.o
