@@ -395,6 +395,8 @@ int mmc_of_parse(struct mmc_host *host)
 		host->caps2 |= MMC_CAP2_NO_SDIO;
 	if (device_property_read_bool(dev, "no-sd"))
 		host->caps2 |= MMC_CAP2_NO_SD;
+	if (device_property_read_bool(dev, "read-only"))
+		host->caps2 |= MMC_CAP2_READ_ONLY;
 	if (device_property_read_bool(dev, "no-mmc"))
 		host->caps2 |= MMC_CAP2_NO_MMC;
 	if (device_property_read_bool(dev, "no-mmc-hs400"))

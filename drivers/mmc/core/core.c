@@ -295,10 +295,71 @@ static void mmc_mrq_pr_debug(struct mmc_host *host, struct mmc_request *mrq,
 	}
 }
 
+/*
+ * MMC_CAP2_READ_ONLY: every request, MMC_IOC_CMD and RPMB ones included, has
+ * to be on this list. CMD6 may only set registers that a power cycle resets;
+ * PART_CONFIG also holds the persistent boot partition choice, so just its
+ * access bits may change. eMMC only: SD and SDIO reuse some of the opcodes.
+ */
+static bool mmc_cmd_is_read_only(struct mmc_host *host, struct mmc_command *cmd)
+{
+	u8 index = cmd->arg >> 16, value = cmd->arg >> 8;
+
+	switch (cmd->opcode) {
+	case MMC_GO_IDLE_STATE:
+	case MMC_SEND_OP_COND:
+	case MMC_ALL_SEND_CID:
+	case MMC_SET_RELATIVE_ADDR:
+	case MMC_SLEEP_AWAKE:
+	case MMC_SELECT_CARD:
+	case MMC_SEND_EXT_CSD:
+	case MMC_SEND_CSD:
+	case MMC_SEND_CID:
+	case MMC_STOP_TRANSMISSION:
+	case MMC_SEND_STATUS:
+	case MMC_SET_BLOCKLEN:
+	case MMC_READ_SINGLE_BLOCK:
+	case MMC_READ_MULTIPLE_BLOCK:
+	case MMC_SEND_TUNING_BLOCK_HS200:
+	case MMC_SET_BLOCK_COUNT:
+		return true;
+	case MMC_SWITCH:
+		break;
+	default:
+		return false;
+	}
+
+	if (((cmd->arg >> 24) & 3) != MMC_SWITCH_MODE_WRITE_BYTE)
+		return false;
+
+	switch (index) {
+	case EXT_CSD_FLUSH_CACHE:
+	case EXT_CSD_CACHE_CTRL:
+	case EXT_CSD_POWER_OFF_NOTIFICATION:
+	case EXT_CSD_HPI_MGMT:
+	case EXT_CSD_ERASE_GROUP_DEF:
+	case EXT_CSD_BUS_WIDTH:
+	case EXT_CSD_HS_TIMING:
+	case EXT_CSD_POWER_CLASS:
+		return true;
+	case EXT_CSD_PART_CONFIG:
+		return host->card &&
+		       !((value ^ host->card->ext_csd.part_config) &
+			 ~EXT_CSD_PART_CONFIG_ACC_MASK);
+	default:
+		return false;
+	}
+}
+
 static int mmc_mrq_prep(struct mmc_host *host, struct mmc_request *mrq)
 {
 	unsigned int i, sz = 0;
 	struct scatterlist *sg;
+
+	if ((host->caps2 & MMC_CAP2_READ_ONLY) &&
+	    ((mrq->cmd && !mmc_cmd_is_read_only(host, mrq->cmd)) ||
+	     (mrq->data && !(mrq->data->flags & MMC_DATA_READ))))
+		return -EROFS;
 
 	if (mrq->cmd) {
 		mrq->cmd->error = 0;
