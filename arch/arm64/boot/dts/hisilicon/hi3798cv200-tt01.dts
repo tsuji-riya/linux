@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * NTT Docomo TT01 (Hi3798CV200, 3 GiB, 15 GiB eMMC)
+ * booted in AArch64.
+ *
+ * The stock loader keeps the cores in AArch32; the tt01 kexec module
+ * switches them to AArch64 through PERI_CTRL (secure-only) and starts this kernel at EL2 from a small EL3 boot
+ * wrapper. Values taken from the live device tree of the stock Android
+ * kernel.
+ *
+ * The internal eMMC holds the original firmware and must never be written:
+ * keep "read-only" there, the MMC core then refuses every command that could
+ * change it. SD (&sd0) is disabled in the stock DT too, and there is no SPI
+ * flash (the stock "mtd0" is a block2mtd view of eMMC partition 7).
+ */
+
+/dts-v1/;
+/memreserve/ 0x00100000 0x00010000;	/* boot wrapper + spin-table words */
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/leds/common.h>
+#include "hi3798cv200.dtsi"
+
+/ {
+	model = "NTT Docomo TT01";
+	compatible = "huawei,tt01", "hisilicon,hi3798cv200";
+
+	aliases {
+		serial0 = &uart0;
+		ethernet0 = &gmac1;
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		stdout-path = "serial0:115200n8";
+		bootargs = "console=ttyAMA0,115200 console=tty0 earlycon ip=dhcp clk_ignore_unused";
+
+		/*
+		 * Scanned out by graphics layer 0 of the VDP, which the kexec
+		 * module points here (HIFB_Fb0 inside the mmz region below);
+		 * the HDMI output stays in the 1080p mode Android set up.
+		 */
+		framebuffer@7ca63000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0x7ca63000 0x0 0x7e9000>;
+			width = <1920>;
+			height = <1080>;
+			stride = <7680>;
+			format = "x8r8g8b8";
+		};
+	};
+
+	/* Stock cmdline: mem=2985M; the rest of the 3 GiB is secure/TEE RAM. */
+	memory@0 {
+		device_type = "memory";
+		reg = <0x0 0x0 0x0 0xba900000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* mmz=ddr,0,0x7c000000,48M: media buffers owned by the video HW */
+		mmz@7c000000 {
+			reg = <0x0 0x7c000000 0x0 0x3000000>;
+			no-map;
+		};
+	};
+
+	timer {
+		clock-frequency = <24000000>;
+	};
+
+	/* Front LED; keep the colour the kexec wrapper and init set as markers. */
+	leds {
+		compatible = "gpio-leds";
+
+		led-red {
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_STATUS;
+			gpios = <&gpio12 2 GPIO_ACTIVE_LOW>;
+			default-state = "keep";
+		};
+
+		led-blue {
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_STATUS;
+			gpios = <&gpio12 3 GPIO_ACTIVE_LOW>;
+			default-state = "keep";
+		};
+	};
+
+	thermal-zones {
+		soc-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <0>;
+			thermal-sensors = <&tsensor>;
+		};
+	};
+
+	/* The stock secure monitor spins forever on unknown SMCs: no PSCI. */
+	/delete-node/ psci;
+};
+
+/*
+ * Booted at EL2 by the tt01 AArch64 boot wrapper (kexec_tt01 a64 mode):
+ * the wrapper sits at 0x00100000 and parks the secondaries on spin-table
+ * release words at 0x00100f00 + 8 * cpu.
+ */
+&{/cpus/cpu@0} { enable-method = "spin-table"; cpu-release-addr = <0x0 0x00100f00>; };
+&{/cpus/cpu@1} { enable-method = "spin-table"; cpu-release-addr = <0x0 0x00100f08>; };
+&{/cpus/cpu@2} { enable-method = "spin-table"; cpu-release-addr = <0x0 0x00100f10>; };
+&{/cpus/cpu@3} { enable-method = "spin-table"; cpu-release-addr = <0x0 0x00100f18>; };
+
+&uart0 {
+	status = "okay";
+};
+
+&ehci {
+	status = "okay";
+};
+
+&ohci {
+	status = "okay";
+};
+
+/*
+ * The stock kernel also drives two xHCI controllers that the upstream
+ * dtsi does not describe (addresses/IRQs from the stock live DT and
+ * /proc/interrupts). Their clocks/PHYs are left as Android set them up
+ * (bootargs clk_ignore_unused), which is enough after a soft-kexec.
+ */
+&soc {
+	/*
+	 * The dtsi limits DMA to the first 1 GiB, but on TT01 RAM used by this
+	 * kernel starts at 0x28000000 and the stock DT has no limit (xHCI/gmac
+	 * DMA all of RAM there). Without bounce buffers the limit made USB
+	 * storage I/O hang once buffers landed above 1 GiB.
+	 */
+	/delete-property/ dma-ranges;
+
+	xhci0: usb@98a0000 {
+		compatible = "generic-xhci";
+		reg = <0x98a0000 0x10000>;
+		interrupts = <GIC_SPI 69 IRQ_TYPE_LEVEL_HIGH>;
+	};
+
+	xhci1: usb@98b0000 {
+		compatible = "generic-xhci";
+		reg = <0x98b0000 0x10000>;
+		interrupts = <GIC_SPI 85 IRQ_TYPE_LEVEL_HIGH>;
+	};
+
+	watchdog@8a2c000 {
+		compatible = "arm,sp805", "arm,primecell";
+		arm,primecell-periphid = <0x00141805>;
+		reg = <0x8a2c000 0x1000>;
+		clocks = <&crg HISTB_OSC_CLK>, <&crg HISTB_APB_CLK>;
+		clock-names = "wdog_clk", "apb_pclk";
+	};
+
+	/*
+	 * Only the sensor's registers: the CPU and core voltage controls sit
+	 * right before them in the same block.
+	 */
+	tsensor: thermal-sensor@8a23028 {
+		compatible = "hisilicon,hi3798cv200-tsensor";
+		reg = <0x8a23028 0x18>;
+		#thermal-sensor-cells = <0>;
+	};
+
+	audio@8cd0000 {
+		compatible = "hisilicon,hi3798cv200-hdmi-audio";
+		reg = <0x8cd0000 0x10000>, <0x8ce0000 0x4000>;
+		interrupts = <GIC_SPI 84 IRQ_TYPE_LEVEL_HIGH>;
+		hisilicon,crg = <&crg>;
+		hisilicon,perictrl = <&perictrl>;
+	};
+
+	/*
+	 * Fixed at 200 MHz, the rate the stock kernel enables it with. The
+	 * stock "vdd-gpu" regulator (0xf8a23020) is the SoC core supply, so
+	 * there is no OPP table: raising the clock needs voltage scaling.
+	 */
+	gpu: gpu@9200000 {
+		compatible = "arm,mali-t720";
+		reg = <0x9200000 0x4000>;
+		interrupts = <GIC_SPI 142 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 141 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 143 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "job", "mmu", "gpu";
+		clocks = <&crg HISTB_GPU_CLK>;
+		assigned-clocks = <&crg HISTB_GPU_CLK>;
+		assigned-clock-rates = <200000000>;
+		resets = <&crg 0xd4 4>;
+	};
+};
+
+/*
+ * shortcut: 8-bit SDR at 50 MHz (about 45 MB/s) with the pad settings Android
+ * left. The stock kernel also uses 1.8 V DDR52; add it once this works.
+ */
+&emmc {
+	fifo-depth = <256>;
+	clock-frequency = <100000000>;
+	max-frequency = <50000000>;
+	bus-width = <8>;
+	cap-mmc-highspeed;
+	non-removable;
+	no-sd;
+	no-sdio;
+	read-only;
+	status = "okay";
+};
+
+&ir {
+	status = "okay";
+};
+
+/* USB3 PHY left running by Android; probing it would change its clock. */
+&combphy0 {
+	status = "disabled";
+};
+
+/* RTL8812AE Wi-Fi; the board has no slot power or PERST# GPIO. */
+&pcie {
+	/*
+	 * Memory window at its CPU address, as in the stock DT. The dtsi puts
+	 * it at bus address 0x03000000, which is RAM the card has to DMA to.
+	 */
+	ranges = <0x81000000 0x0 0x00000000 0x4f00000 0x0 0x100000>,
+		 <0x82000000 0x0 0xf3000000 0x3000000 0x0 0x01000000>;
+	status = "okay";
+
+	pcie@0,0 {
+		device_type = "pci";
+		reg = <0x0 0x0 0x0 0x0 0x0>;
+		bus-range = <0x01 0xff>;
+		#address-cells = <3>;
+		#size-cells = <2>;
+		ranges;
+		/* the link never leaves L0s: config space then reads as all ones */
+		aspm-no-l0s;
+		aspm-no-l1;
+	};
+};
+
+&gpio0 {
+	arm,primecell-periphid = <0x00041061>;
+	status = "okay";
+};
+
+&gpio1 {
+	arm,primecell-periphid = <0x00041061>;
+	status = "okay";
+};
+
+&gpio2 {
+	arm,primecell-periphid = <0x00041061>;
+	status = "okay";
+};
+
+&gpio3 {
+	arm,primecell-periphid = <0x00041061>;
+	status = "okay";
+};
+
+&gpio4 {
+	arm,primecell-periphid = <0x00041061>;
+	status = "okay";
+};
+
+&gpio5 {
+	arm,primecell-periphid = <0x00041061>;
+	status = "okay";
+};
+
+&gpio6 {
+	arm,primecell-periphid = <0x00041061>;
+	/* the dtsi maps the second range onto line 0 again */
+	gpio-ranges = <&pmx0 0 38 3 &pmx0 3 41 5>;
+	status = "okay";
+};
+
+&gpio7 {
+	arm,primecell-periphid = <0x00041061>;
+	status = "okay";
+};
+
+&gpio8 {
+	arm,primecell-periphid = <0x00041061>;
+	status = "okay";
+};
+
+&gpio9 {
+	arm,primecell-periphid = <0x00041061>;
+	/* the dtsi leaves out the line number of the second range */
+	gpio-ranges = <&pmx0 0 64 7 &pmx0 7 71 1>;
+	status = "okay";
+};
+
+&gpio10 {
+	arm,primecell-periphid = <0x00041061>;
+	status = "okay";
+};
+
+&gpio11 {
+	arm,primecell-periphid = <0x00041061>;
+	status = "okay";
+};
+
+&gpio12 {
+	arm,primecell-periphid = <0x00041061>;
+	status = "okay";
+};
+
+/* eth0 on the stock kernel is f9841000 (RGMII, PHY address 7). */
+&gmac1 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	phy-handle = <&eth_phy1>;
+	phy-mode = "rgmii";
+	/* Same MAC as stock Android eth0, so DHCP hands out the same address. */
+	local-mac-address = [10 44 00 dd b8 60];
+	hisilicon,phy-reset-delays-us = <10000 10000 30000>;
+
+	eth_phy1: phy@7 {
+		reg = <7>;
+	};
+};
