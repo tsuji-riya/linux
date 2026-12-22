@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * HUAWEI MediaQ M380-60 / NTT Docomo TT01 (Hi3798CV200, 3 GiB, 15 GiB eMMC)
+ * NTT Docomo TT01 (Hi3798CV200, 3 GiB, 15 GiB eMMC)
  *
  * Stock firmware runs the Cortex-A53 cores in AArch32 behind a 32-bit
  * loader and PSCI-over-SMC firmware, so this board is booted as an arm32
@@ -18,8 +18,8 @@
 #include <arm64/hisilicon/hi3798cv200.dtsi>
 
 / {
-	model = "HUAWEI MediaQ M380-60 (Docomo TT01)";
-	compatible = "huawei,m380-60", "hisilicon,hi3798cv200";
+	model = "NTT Docomo TT01";
+	compatible = "huawei,tt01", "hisilicon,hi3798cv200";
 
 	aliases {
 		serial0 = &uart0;
