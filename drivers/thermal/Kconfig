@@ -252,6 +252,15 @@ config THERMAL_MMIO
 	  register or shared memory, is a potential candidate to work with this
 	  driver.
 
+config HI3798CV200_THERMAL
+	tristate "HiSilicon Hi3798CV200 temperature sensor"
+	depends on ARCH_HISI || COMPILE_TEST
+	depends on HAS_IOMEM
+	depends on OF
+	help
+	  Enable this to read the on-die temperature sensor of the HiSilicon
+	  Hi3798CV200 set-top box SoC.
+
 config HISI_THERMAL
 	tristate "Hisilicon thermal driver"
 	depends on ARCH_HISI || COMPILE_TEST
