@@ -970,6 +970,12 @@ int panfrost_mmu_init(struct panfrost_device *pfdev)
 		return err;
 	}
 
+	/*
+	 * Only a runtime resume unmasks the MMU interrupts otherwise: a job that
+	 * grows the tiler heap before the first one would hang.
+	 */
+	panfrost_mmu_reset(pfdev);
+
 	return 0;
 }
 
