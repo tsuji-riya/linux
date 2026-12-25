@@ -176,8 +176,9 @@
 	/* takes over from the simple-framebuffer above */
 	display@8cc0000 {
 		compatible = "hisilicon,hi3798cv200-vdp";
-		reg = <0x8cc0000 0x10000>;
+		reg = <0x8cc0000 0x10000>, <0x8ce0000 0x4000>;
 		interrupts = <GIC_SPI 90 IRQ_TYPE_LEVEL_HIGH>;
+		hisilicon,crg = <&crg>;
 	};
 
 	audio@8cd0000 {

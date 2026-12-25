@@ -10,9 +10,10 @@ config DRM_HISI_HI3798CV200
 	select DRM_CLIENT_SELECTION
 	select DRM_GEM_DMA_HELPER
 	select DRM_KMS_HELPER
+	select MFD_SYSCON
 	help
-	  Display output of the Hi3798CV200 set-top box SoC. The driver keeps
-	  the 1080p HDMI mode that the boot software set up.
+	  HDMI output of the Hi3798CV200 set-top box SoC, up to 1080p60. The
+	  boot software has to leave the display clocks on.
 
 source "drivers/gpu/drm/hisilicon/hibmc/Kconfig"
 source "drivers/gpu/drm/hisilicon/kirin/Kconfig"
