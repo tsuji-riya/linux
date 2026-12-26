@@ -450,6 +450,14 @@ config REGULATOR_GPIO
 	  and the platform has to provide a mapping of GPIO-states
 	  to target volts/amps.
 
+config REGULATOR_HI3798CV200
+	tristate "HiSilicon Hi3798CV200 PWM supplies"
+	depends on ARCH_HISI || COMPILE_TEST
+	depends on OF && HAS_IOMEM
+	help
+	  Supplies controlled by the power controller of the HiSilicon
+	  Hi3798CV200, such as the one of the GPU.
+
 config REGULATOR_HI6421
 	tristate "HiSilicon Hi6421 PMIC voltage regulator support"
 	depends on MFD_HI6421_PMIC && OF
