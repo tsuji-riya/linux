@@ -174,6 +174,8 @@ int panfrost_gem_open(struct drm_gem_object *obj, struct drm_file *file_priv)
 	unsigned long color = bo->noexec ? PANFROST_BO_NOEXEC : 0;
 	struct panfrost_file_priv *priv = file_priv->driver_priv;
 	struct panfrost_gem_mapping *mapping;
+	const u64 exec_start = (SZ_4G - SZ_32M) >> PAGE_SHIFT;
+	const u64 exec_end = (SZ_4G - SZ_16M) >> PAGE_SHIFT;
 
 	mapping = kzalloc_obj(*mapping);
 	if (!mapping)
@@ -197,8 +199,20 @@ int panfrost_gem_open(struct drm_gem_object *obj, struct drm_file *file_priv)
 
 	mapping->mmu = panfrost_mmu_ctx_get(priv->mmu);
 	spin_lock(&mapping->mmu->mm_lock);
-	ret = drm_mm_insert_node_generic(&mapping->mmu->mm, &mapping->mmnode,
-					 size >> PAGE_SHIFT, align, color, 0);
+	/*
+	 * A fragment shader can only call a blend shader in its own 16MB
+	 * region: keep one region for executable buffers while they fit.
+	 */
+	ret = drm_mm_insert_node_in_range(&mapping->mmu->mm, &mapping->mmnode,
+					  size >> PAGE_SHIFT, align, color,
+					  bo->noexec ? 0 : exec_start,
+					  bo->noexec ? exec_start : exec_end,
+					  DRM_MM_INSERT_BEST);
+	if (ret)
+		ret = drm_mm_insert_node_generic(&mapping->mmu->mm,
+						 &mapping->mmnode,
+						 size >> PAGE_SHIFT, align,
+						 color, 0);
 	spin_unlock(&mapping->mmu->mm_lock);
 	if (ret)
 		goto err;
