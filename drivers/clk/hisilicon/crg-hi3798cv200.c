@@ -176,6 +176,9 @@ static const struct hisi_gate_clock hi3798cv200_gate_clks[] = {
 		CLK_SET_RATE_PARENT, 0xbc, 0, 0 },
 	{ HISTB_USB2_PHY2_REF_CLK, "clk_u2_phy2_ref", "24m",
 		CLK_SET_RATE_PARENT, 0xbc, 2, 0 },
+	/* video decoder */
+	{ HISTB_VDH_CLK, "clk_vdh", NULL,
+		CLK_SET_RATE_PARENT, 0x78, 0, 0 },
 	/* USB3 */
 	{ HISTB_USB3_BUS_CLK, "clk_u3_bus", NULL,
 		CLK_SET_RATE_PARENT, 0xb0, 0, 0 },
@@ -307,6 +310,8 @@ static int hi3798cv200_gpu_clk_register(struct platform_device *pdev,
 	static const struct clk_init_data init = {
 		.name = "clk_gpu",
 		.ops = &hi3798cv200_gpu_clk_ops,
+		/* never change the rate while the GPU runs */
+		.flags = CLK_SET_RATE_GATE,
 	};
 	struct hi3798cv200_gpu_clk *gpu;
 	int ret;
