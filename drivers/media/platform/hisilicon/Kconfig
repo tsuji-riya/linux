@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config VIDEO_HI3798CV200_VDH
+	tristate "HiSilicon Hi3798CV200 H.264 decoder"
+	depends on V4L_MEM2MEM_DRIVERS
+	depends on VIDEO_DEV
+	depends on ARCH_HISI || COMPILE_TEST
+	select MEDIA_CONTROLLER
+	select MEDIA_CONTROLLER_REQUEST_API
+	select VIDEOBUF2_DMA_CONTIG
+	select V4L2_MEM2MEM_DEV
+	help
+	  Stateless H.264 decoder of the HiSilicon Hi3798CV200 (progressive
+	  8-bit 4:2:0). To compile this driver as a module, choose M here: the
+	  module will be called hi3798cv200_vdh.
