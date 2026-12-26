@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * HiSilicon Hi3798CV200 display processor (VDP): graphics layer 0 on display
- * channel 0, and the HDMI transmitter behind it.
+ * HiSilicon Hi3798CV200 display processor (VDP): graphics layer 0 and video
+ * layer 0 on display channel 0, and the HDMI transmitter behind it.
  *
  * The register layout comes from observing the hardware and the stock firmware;
  * there is no public documentation.
@@ -11,6 +11,7 @@
 #include <linux/aperture.h>
 #include <linux/bitfield.h>
 #include <linux/delay.h>
+#include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
@@ -24,6 +25,7 @@
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_blend.h>
+#include <drm/drm_color_mgmt.h>
 #include <drm/drm_connector.h>
 #include <drm/drm_crtc.h>
 #include <drm/drm_crtc_helper.h>
@@ -47,6 +49,65 @@
 #define VDP_INT_STATUS		0x0008	/* write 1 to clear */
 #define VDP_INT_MASK		0x000c	/* 1 = enabled */
 #define  VDP_INT_LINE2		BIT(1)	/* DHD0 reached DHD_LINE_THD line 2 */
+
+/* video layer 0; sizes and positions are in the format of the graphics layer */
+#define VID_CTRL		0x0800
+#define  VID_CTRL_EN		BIT(31)
+#define  VID_CTRL_WIDTH		GENMASK(29, 28)	/* 0 = 8 bits */
+#define  VID_CTRL_MUTE		BIT(27)
+#define  VID_CTRL_FLIP		BIT(26)
+#define  VID_CTRL_IFIR		GENMASK(19, 18)	/* 3 = filter the chroma to full width */
+#define  VID_CTRL_READ_MODE	GENMASK(15, 12)	/* 0 = progressive */
+#define  VID_CTRL_UV_SWAP	BIT(11)
+#define  VID_CTRL_DECOMPRESS	BIT(8)
+#define  VID_CTRL_FMT		GENMASK(3, 0)
+#define  VID_FMT_SP420		3
+#define VID_UPDATE		0x0804	/* as GFX_UPDATE */
+#define VID_IN_SIZE		0x0828
+#define VID_OUT_SIZE		0x082c
+#define VID_ALPHA		0x0838
+#define VID_COEF_UPDATE		0x0840
+#define  VID_COEF_UPDATE_SCALER	GENMASK(3, 0)
+#define VID_CROP		0x0844	/* [23:12] last column, [11:0] first one */
+#define VID_COEF_ADDR(n)	(0x0850 + (n) * 4)	/* luma X, chroma X, luma Y, chroma Y */
+#define VID_DISP_START		0x0860
+#define VID_DISP_END		0x0864
+#define VID_VIDEO_START		0x0868
+#define VID_VIDEO_END		0x086c
+#define VID_BKG			0x0870
+#define  VID_BKG_BLACK		(64 << 20 | 512 << 10 | 512)	/* 10 bits of Y, U and V */
+#define VID_BKG_ALPHA		0x0874
+#define VID_SCALE_X		0x08c0
+#define  VID_SCALE_X_ON		(GENMASK(31, 30) | GENMASK(26, 25))	/* on, filter; both */
+#define  VID_SCALE_X_RATIO	GENMASK(23, 0)	/* input / output, 20 fraction bits */
+#define VID_SCALE_Y		0x08d8
+#define  VID_SCALE_Y_ON		(GENMASK(31, 30) | GENMASK(24, 23))
+#define  VID_SCALE_Y_OUT	GENMASK(22, 21)	/* 0 = 4:2:2 */
+#define  VID_SCALE_Y_IN		GENMASK(20, 19)	/* 1 = 4:2:0 */
+#define VID_SCALE_Y_RATIO	0x08dc	/* 12 fraction bits */
+#define VID_SMMU		0x09a0	/* bits 0 and 1 = bypass for luma and chroma of region 0 */
+#define VID_REGION_WIDTH	0x0a00
+#define VID_REGION_LUMA		0x0a04
+#define VID_REGION_CHROMA	0x0a08
+#define VID_REGION_STRIDE	0x0a0c	/* [15:0] luma, [31:16] chroma */
+#define VID_REGION_START	0x0a10
+#define VID_REGION_END		0x0a14
+#define VID_REGION_EN		0x0a18
+#define VID_REGIONS		0x0f00	/* which regions are on */
+#define VID_MULTI_REGION	0x0e30
+
+/* video processor 0, between video layer 0 and the mixer */
+#define VP_CTRL			0x6000
+#define  VP_CTRL_MUTE		BIT(8)
+#define VP_UPDATE		0x6004
+#define VP_IN_SIZE		0x6008
+#define VP_ALPHA		0x6020
+#define VP_DISP_START		0x6040
+#define VP_DISP_END		0x6044
+#define VP_VIDEO_START		0x6048
+#define VP_VIDEO_END		0x604c
+
+#define MIXV_LAYERS		0xb008	/* 4 bits each from the bottom up: video layer + 1 */
 
 #define GFX_CTRL		0x7000
 #define  GFX_CTRL_EN		BIT(31)
@@ -112,6 +173,8 @@
 #define  VPLL1_MASK		GENMASK(27, 0)
 #define VPLL_VCO_MIN		800000	/* kHz, the lowest the stock kernel uses */
 
+#define VDP_COEF_SIZE		256	/* bytes for one filter of the scaler */
+
 /* The transmitter's 8-bit registers, numbered as in the stock kernel, 4 bytes apart */
 #define HDMI_REG(r)		(((r) - 0x3000) * 4)
 #define DDC_SLAVE		0x30ed
@@ -138,6 +201,8 @@
 #define INFOFRAME_DATA		0x36c0
 #define INFOFRAME_CTRL		0x36df
 #define  INFOFRAME_SEND		GENMASK(7, 6)
+#define PHY_SWING		0x37b3
+#define PHY_HIGH_RATE		0x37ca
 #define PHY_CTRL1		0x37b2
 #define  PHY_CTRL1_ON		0xa7
 #define PHY_CTRL2		0x37f8
@@ -159,6 +224,7 @@ struct vdp {
 	void __iomem *hdmi;
 	struct regmap *crg;
 	u32 vblank_line;
+	dma_addr_t coef;
 };
 
 #define to_vdp(d) container_of(d, struct vdp, drm)
@@ -196,31 +262,122 @@ static void vdp_stop_hdcp(struct vdp *vdp)
 	hdmi_rmw(vdp, HDCP2_CTRL, HDCP2_CTRL_RUN, 0);
 }
 
-/* plane */
+/*
+ * plane: RGB is shown by the graphics layer, and video by the video layer. That
+ * one takes decoded video as it is and scales it, so a player in full screen
+ * needs no GPU.
+ */
+
+static bool vdp_is_video(const struct drm_plane_state *state)
+{
+	return state->fb->format->format == DRM_FORMAT_NV12;
+}
 
 static int vdp_plane_atomic_check(struct drm_plane *plane, struct drm_atomic_commit *state)
 {
 	struct drm_plane_state *new = drm_atomic_get_new_plane_state(state, plane);
 	struct drm_crtc_state *crtc_state;
-	int ret;
+	bool video;
+	int i, ret;
 
 	if (!new->crtc)
 		return 0;
 
+	video = new->fb && vdp_is_video(new);
 	crtc_state = drm_atomic_get_new_crtc_state(state, new->crtc);
-	ret = drm_atomic_helper_check_plane_state(new, crtc_state, DRM_PLANE_NO_SCALING,
-						  DRM_PLANE_NO_SCALING, false, true);
+	/* shortcut: no more than 2:1 down, the filter is not made for it */
+	ret = drm_atomic_helper_check_plane_state(new, crtc_state,
+						  video ? DRM_PLANE_NO_SCALING / 8 :
+							  DRM_PLANE_NO_SCALING,
+						  video ? DRM_PLANE_NO_SCALING * 2 :
+							  DRM_PLANE_NO_SCALING, video, true);
 	if (ret || !new->visible)
 		return ret;
 
-	/* the layer takes multiples of 16 bytes */
-	if (!IS_ALIGNED(new->fb->pitches[0], 16) ||
-	    !IS_ALIGNED(drm_fb_dma_get_gem_addr(new->fb, new, 0), 16))
+	/* NV12 has half the lines and columns of colour */
+	if (video && ((new->src.x1 | new->src.y1 | new->src.x2 | new->src.y2) & 0x1ffff))
 		return -EINVAL;
+	/* the layers take multiples of 16 bytes */
+	for (i = 0; i < new->fb->format->num_planes; i++)
+		if (!IS_ALIGNED(new->fb->pitches[i], 16) ||
+		    !IS_ALIGNED(drm_fb_dma_get_gem_addr(new->fb, new, i), 16))
+			return -EINVAL;
 	return 0;
 }
 
-/* The layer only looks at these after GFX_UPDATE, written in vdp_crtc_atomic_flush() */
+static u32 vdp_size(u32 width, u32 height)
+{
+	return FIELD_PREP(GFX_Y, height - 1) | FIELD_PREP(GFX_X, width - 1);
+}
+
+/* Layers only look at these after their update bit, written in vdp_crtc_atomic_flush() */
+static void vdp_video_update(struct vdp *vdp, struct drm_plane_state *new)
+{
+	const struct drm_display_mode *mode = &new->crtc->state->adjusted_mode;
+	u32 screen = vdp_size(mode->hdisplay, mode->vdisplay);
+	u32 dst_w = drm_rect_width(&new->dst), dst_h = drm_rect_height(&new->dst);
+	u32 src_w = drm_rect_width(&new->src) >> 16, src_h = drm_rect_height(&new->src) >> 16;
+	int i;
+
+	writel(drm_fb_dma_get_gem_addr(new->fb, new, 0), vdp->base + VID_REGION_LUMA);
+	writel(drm_fb_dma_get_gem_addr(new->fb, new, 1), vdp->base + VID_REGION_CHROMA);
+	writel(new->fb->pitches[1] << 16 | new->fb->pitches[0], vdp->base + VID_REGION_STRIDE);
+	writel(src_w - 1, vdp->base + VID_REGION_WIDTH);
+	writel(0, vdp->base + VID_REGION_START);
+	writel(vdp_size(src_w, src_h), vdp->base + VID_REGION_END);
+	writel(1, vdp->base + VID_REGION_EN);
+	writel(1, vdp->base + VID_REGIONS);
+	writel(0, vdp->base + VID_MULTI_REGION);
+	vdp_rmw(vdp, VID_SMMU, 0, 3);
+	writel(vdp_size(src_w, src_h), vdp->base + VID_IN_SIZE);
+	writel((src_w - 1) << 12, vdp->base + VID_CROP);
+
+	for (i = 0; i < 4; i++)
+		writel(vdp->coef + i * VDP_COEF_SIZE, vdp->base + VID_COEF_ADDR(i));
+	writel(VID_COEF_UPDATE_SCALER, vdp->base + VID_COEF_UPDATE);
+	vdp_rmw(vdp, VID_SCALE_X, VID_SCALE_X_RATIO, VID_SCALE_X_ON | (src_w << 20) / dst_w);
+	writel((src_h << 12) / dst_h, vdp->base + VID_SCALE_Y_RATIO);
+	vdp_rmw(vdp, VID_SCALE_Y, VID_SCALE_Y_OUT | VID_SCALE_Y_IN,
+		VID_SCALE_Y_ON | FIELD_PREP(VID_SCALE_Y_IN, 1));
+	writel(vdp_size(dst_w, dst_h), vdp->base + VID_OUT_SIZE);
+
+	/* black around the picture */
+	writel(0, vdp->base + VID_DISP_START);
+	writel(screen, vdp->base + VID_DISP_END);
+	writel(new->dst.y1 << 12 | new->dst.x1, vdp->base + VID_VIDEO_START);
+	writel(vdp_size(new->dst.x2, new->dst.y2), vdp->base + VID_VIDEO_END);
+	writel(VID_BKG_BLACK, vdp->base + VID_BKG);
+	vdp_rmw(vdp, VID_BKG_ALPHA, 0, 0xff);
+	vdp_rmw(vdp, VID_ALPHA, 0, 0xff);
+
+	writel(screen, vdp->base + VP_IN_SIZE);
+	writel(0, vdp->base + VP_DISP_START);
+	writel(screen, vdp->base + VP_DISP_END);
+	writel(0, vdp->base + VP_VIDEO_START);
+	writel(screen, vdp->base + VP_VIDEO_END);
+	vdp_rmw(vdp, VP_ALPHA, 0, 0xff);
+	vdp_rmw(vdp, VP_CTRL, VP_CTRL_MUTE, 0);
+
+	/* No conversion: the mixer and the HDMI link work in BT.709 limited range too */
+	writel(1, vdp->base + MIXV_LAYERS);
+	vdp_rmw(vdp, VID_CTRL, VID_CTRL_WIDTH | VID_CTRL_MUTE | VID_CTRL_FLIP | VID_CTRL_READ_MODE |
+		VID_CTRL_UV_SWAP | VID_CTRL_DECOMPRESS | VID_CTRL_FMT,
+		VID_CTRL_EN | VID_CTRL_IFIR | VID_FMT_SP420);
+}
+
+static void vdp_layers_off(struct vdp *vdp)
+{
+	vdp_rmw(vdp, GFX_CTRL, GFX_CTRL_EN, 0);
+	vdp_rmw(vdp, VID_CTRL, VID_CTRL_EN, 0);
+}
+
+static void vdp_layers_commit(struct vdp *vdp)
+{
+	writel(1, vdp->base + VP_UPDATE);
+	writel(1, vdp->base + VID_UPDATE);
+	writel(1, vdp->base + GFX_UPDATE);
+}
+
 static void vdp_plane_atomic_update(struct drm_plane *plane, struct drm_atomic_commit *state)
 {
 	struct drm_plane_state *new = drm_atomic_get_new_plane_state(state, plane);
@@ -228,14 +385,19 @@ static void vdp_plane_atomic_update(struct drm_plane *plane, struct drm_atomic_c
 	u32 last;
 
 	if (!new->visible) {
-		vdp_rmw(vdp, GFX_CTRL, GFX_CTRL_EN, 0);
+		vdp_layers_off(vdp);
 		return;
 	}
+	if (vdp_is_video(new)) {
+		vdp_rmw(vdp, GFX_CTRL, GFX_CTRL_EN, 0);
+		vdp_video_update(vdp, new);
+		return;
+	}
+	vdp_rmw(vdp, VID_CTRL, VID_CTRL_EN, 0);
 	writel(drm_fb_dma_get_gem_addr(new->fb, new, 0), vdp->base + GFX_ADDR);
 	vdp_rmw(vdp, GFX_STRIDE, GFX_STRIDE_16B, new->fb->pitches[0] / 16);
 	vdp_rmw(vdp, GFX_SMMU, 0, GFX_SMMU_BYPASS);
-	last = FIELD_PREP(GFX_Y, drm_rect_height(&new->dst) - 1) |
-	       FIELD_PREP(GFX_X, drm_rect_width(&new->dst) - 1);
+	last = vdp_size(drm_rect_width(&new->dst), drm_rect_height(&new->dst));
 	writel(last, vdp->base + GFX_SIZE);
 	writel(0, vdp->base + GFX_DISP_START);
 	writel(last, vdp->base + GFX_DISP_END);
@@ -247,7 +409,7 @@ static void vdp_plane_atomic_update(struct drm_plane *plane, struct drm_atomic_c
 
 static void vdp_plane_atomic_disable(struct drm_plane *plane, struct drm_atomic_commit *state)
 {
-	vdp_rmw(to_vdp(plane->dev), GFX_CTRL, GFX_CTRL_EN, 0);
+	vdp_layers_off(to_vdp(plane->dev));
 }
 
 static const struct drm_plane_helper_funcs vdp_plane_helper_funcs = {
@@ -264,7 +426,53 @@ static const struct drm_plane_funcs vdp_plane_funcs = {
 	.atomic_destroy_state = drm_atomic_helper_plane_destroy_state,
 };
 
-static const u32 vdp_formats[] = { DRM_FORMAT_XRGB8888, DRM_FORMAT_ARGB8888 };
+static const u32 vdp_formats[] = { DRM_FORMAT_XRGB8888, DRM_FORMAT_ARGB8888, DRM_FORMAT_NV12 };
+
+/*
+ * The scaler reads its filters from memory: 10 bit signed coefficients with a
+ * sum of 512, 12 of them in 16 bytes, for the positions 0/32 to 16/32 between
+ * two pixels (the others are mirrored) and an unused one. This is a cubic
+ * (Catmull-Rom) filter over 4 pixels for all of them; luma has more taps.
+ */
+static int vdp_init_scaler(struct vdp *vdp)
+{
+	static const struct { u8 taps, centre; } filters[] = {
+		{ 8, 3 }, { 4, 1 }, { 6, 2 }, { 4, 1 }
+	};
+	int i, t, k, n;
+	__le32 *mem;
+
+	mem = dmam_alloc_coherent(vdp->drm.dev, ARRAY_SIZE(filters) * VDP_COEF_SIZE, &vdp->coef,
+				  GFP_KERNEL);
+	if (!mem)
+		return -ENOMEM;
+	for (i = 0; i < ARRAY_SIZE(filters); i++) {
+		__le32 *out = mem + i * VDP_COEF_SIZE / sizeof(*mem);
+
+		for (t = 0; t <= 16; t++) {
+			int c[4] = {
+				DIV_ROUND_CLOSEST(-t * t * t + 64 * t * t - 1024 * t, 128), 0,
+				DIV_ROUND_CLOSEST(-3 * t * t * t + 128 * t * t + 1024 * t, 128),
+				DIV_ROUND_CLOSEST(t * t * t - 32 * t * t, 128),
+			};
+
+			/* 512 itself does not fit */
+			c[2] = max(c[2], 1);
+			c[1] = 512 - c[0] - c[2] - c[3];
+			for (k = 0; k < ARRAY_SIZE(c); k++) {
+				n = t * filters[i].taps + filters[i].centre - 1 + k;
+				/* a coefficient can cross 32 bit words, but not 16 bytes */
+				u32 bit = n % 12 * 10, word = n / 12 * 4 + bit / 32;
+				u64 val = (u64)(c[k] & 0x3ff) << bit % 32;
+
+				out[word] |= cpu_to_le32(lower_32_bits(val));
+				if (upper_32_bits(val))
+					out[word + 1] |= cpu_to_le32(upper_32_bits(val));
+			}
+		}
+	}
+	return 0;
+}
 
 /* CRTC */
 
@@ -273,10 +481,10 @@ static enum drm_mode_status vdp_crtc_mode_valid(struct drm_crtc *crtc,
 {
 	if (mode->flags & (DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_DBLSCAN | DRM_MODE_FLAG_DBLCLK))
 		return MODE_BAD;
-	/* shortcut: 1080p60 and below, 4K needs the faster PHY settings and has not been tried */
+	/* shortcut: HDMI 1.4 rates, faster ones need scrambling and other PHY settings */
 	if (mode->clock < 25000)
 		return MODE_CLOCK_LOW;
-	if (mode->clock > 165000)
+	if (mode->clock > 340000)
 		return MODE_CLOCK_HIGH;
 	if (mode->hdisplay > 1920)
 		return MODE_BAD_HVALUE;
@@ -301,6 +509,15 @@ static void vdp_set_pixel_clock(struct vdp *vdp, u32 khz)
 			   FIELD_PREP(VPLL_FRAC, fb & VPLL_FRAC));
 	regmap_update_bits(vdp->crg, CRG_VPLL1, VPLL1_MASK,
 			   FIELD_PREP(VPLL_REFDIV, 2) | FIELD_PREP(VPLL_FBDIV, fb >> 24));
+}
+
+/* the stock kernel's values for each range of TMDS clock */
+static void vdp_set_phy(struct vdp *vdp, u32 khz)
+{
+	hdmi_rmw(vdp, PHY_CLK_RANGE, PHY_CLK_RANGE_MASK,
+		 khz < 74250 ? 3 : khz <= 165000 ? 2 : 1);
+	hdmi_write(vdp, PHY_SWING, khz <= 190000 ? 0x19 : 0x20);
+	hdmi_write(vdp, PHY_HIGH_RATE, khz < 297000 ? 0x10 : 0x90);
 }
 
 /*
@@ -365,7 +582,7 @@ static void vdp_set_mode(struct vdp *vdp, const struct drm_display_mode *mode)
 	/* the line counter starts at the vsync pulse */
 	vdp->vblank_line = vbb + mode->vdisplay;
 	vdp_rmw(vdp, DHD_LINE_THD, DHD_LINE_THD2, FIELD_PREP(DHD_LINE_THD2, vdp->vblank_line));
-	hdmi_rmw(vdp, PHY_CLK_RANGE, PHY_CLK_RANGE_MASK, mode->clock < 74250 ? 3 : 2);
+	vdp_set_phy(vdp, mode->clock);
 	vdp_set_avi_infoframe(vdp, mode);
 	vdp_rmw(vdp, DHD_CTRL, 0, DHD_CTRL_EN | DHD_CTRL_PROGRESSIVE | DHD_CTRL_UPDATE);
 	drm_mode_copy(&vdp->mode, mode);
@@ -389,8 +606,8 @@ static void vdp_crtc_atomic_disable(struct drm_crtc *crtc, struct drm_atomic_com
 	struct vdp *vdp = to_vdp(crtc->dev);
 
 	drm_crtc_vblank_off(crtc);
-	vdp_rmw(vdp, GFX_CTRL, GFX_CTRL_EN, 0);
-	writel(1, vdp->base + GFX_UPDATE);
+	vdp_layers_off(vdp);
+	vdp_layers_commit(vdp);
 	msleep(50);	/* more than a frame: the buffer may be freed after this */
 	hdmi_rmw(vdp, PHY_CTRL2, PHY_CTRL2_ON, 0);
 	hdmi_rmw(vdp, PHY_CTRL1, PHY_CTRL1_ON, 0);
@@ -431,7 +648,7 @@ static void vdp_crtc_atomic_flush(struct drm_crtc *crtc, struct drm_atomic_commi
 	/* an interrupt of the previous frame that nobody has handled yet */
 	if (event)
 		writel(VDP_INT_LINE2, vdp->base + VDP_INT_STATUS);
-	writel(1, vdp->base + GFX_UPDATE);
+	vdp_layers_commit(vdp);
 	if (event)
 		drm_crtc_arm_vblank_event(crtc, event);
 	spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
@@ -598,6 +815,12 @@ static int vdp_modeset_init(struct vdp *vdp)
 	ret = drm_plane_create_blend_mode_property(vdp->plane, BIT(DRM_MODE_BLEND_PREMULTI));
 	if (ret)
 		return ret;
+	ret = drm_plane_create_color_properties(vdp->plane, BIT(DRM_COLOR_YCBCR_BT709),
+						BIT(DRM_COLOR_YCBCR_LIMITED_RANGE),
+						DRM_COLOR_YCBCR_BT709,
+						DRM_COLOR_YCBCR_LIMITED_RANGE);
+	if (ret)
+		return ret;
 
 	vdp->crtc = __drmm_crtc_alloc_with_planes(drm, sizeof(*vdp->crtc), 0, vdp->plane, NULL,
 						  &vdp_crtc_funcs, NULL);
@@ -657,6 +880,9 @@ static int vdp_probe(struct platform_device *pdev)
 		return irq;
 	if (!(readl(vdp->base + DHD_CTRL) & DHD_CTRL_EN))
 		return dev_err_probe(&pdev->dev, -ENODEV, "the previous OS left the display off\n");
+	ret = vdp_init_scaler(vdp);
+	if (ret)
+		return ret;
 	ret = vdp_modeset_init(vdp);
 	if (ret)
 		return ret;
