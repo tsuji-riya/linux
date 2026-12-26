@@ -3,6 +3,16 @@
 # ARM CPU Frequency scaling drivers
 #
 
+config ARM_HI3798CV200_CPUFREQ
+	bool "HiSilicon Hi3798CV200 CPU frequency scaling"
+	depends on ARCH_HISI || COMPILE_TEST
+	depends on OF && HAS_IOMEM
+	select MFD_SYSCON
+	help
+	  CPU clock and voltage scaling for the HiSilicon Hi3798CV200, up to
+	  1.6 GHz. Without it the CPU stays at the speed the bootloader or
+	  the previous kernel left.
+
 config ARM_ALLWINNER_SUN50I_CPUFREQ_NVMEM
 	tristate "Allwinner nvmem based SUN50I CPUFreq driver"
 	depends on ARCH_SUNXI || COMPILE_TEST
