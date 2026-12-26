@@ -24,6 +24,18 @@ done
 ip -4 addr show eth0 | grep -q inet && devmem $LED 32 $((LX ^ 0x4))   # purple: eth0 has an IPv4 address
 telnetd -l /bin/sh
 
+# ASMedia 174c:1153 USB-SATA bridges fail every read at SuperSpeed and keep reconnecting:
+# turn their USB 3 port off so they come back as USB 2 devices. usb-storage is a module
+# because that loop, started by the kernel, kept it from ever reaching this script.
+for i in 1 2 3; do
+  for d in /sys/bus/usb/devices/*-*; do
+    [ "$(cat $d/idVendor 2>/dev/null):$(cat $d/idProduct 2>/dev/null)" = 174c:1153 ] && [ "$(cat $d/speed)" -ge 5000 ] &&
+      echo "USB 3 off for $d" && echo 1 > $d/port/disable
+  done
+  sleep 1
+done
+busybox modprobe usb-storage || echo "FAILED: usb-storage"
+
 # Drivers not proven on the device yet, harmless ones first: if one hangs the
 # box, its name is the last line on the HDMI console.
 for m in gpio-pl061 leds-gpio sp805_wdt hi3798cv200_thermal ir-nec-decoder \
@@ -52,6 +64,15 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
       fi
     fi
   done
+  # Some USB-SATA bridges (ASMedia 174c:1153) enumerate at SuperSpeed but fail every read:
+  # turn the USB 3 ports off, the disk comes back as a USB 2 device.
+  if [ $i = 3 ] && ls /sys/block | grep -q '^sd'; then
+    echo "USB disk not mountable, retrying at USB 2 speed"
+    for h in /sys/bus/usb/devices/usb*; do
+      [ "$(cat $h/speed)" -ge 5000 ] && for p in $h/*-0:1.0/usb*-port*/disable; do echo 1 > $p; done
+    done
+    sleep 3
+  fi
   sleep 2
 done
 if [ -n "$FOUND" ]; then
